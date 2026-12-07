@@ -9,18 +9,18 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/demos/lulu-typing.gif" width="100%" alt="噜噜伸爪敲键盘，键帽带着白光升起">
+      <img src="https://raw.githubusercontent.com/milestin/lululumei/main/docs/demos/lulu-typing.gif" width="100%" alt="噜噜伸爪敲键盘，键帽带着白光升起">
       <br><strong>噜噜 · 实时敲键与白光投影</strong>
     </td>
     <td align="center" width="50%">
-      <img src="docs/demos/handoff.gif" width="100%" alt="噜噜和噜妹双向换班，在椅子旁碰爪击掌">
+      <img src="https://raw.githubusercontent.com/milestin/lululumei/main/docs/demos/handoff.gif" width="100%" alt="噜噜和噜妹双向换班，在椅子旁碰爪击掌">
       <br><strong>噜噜 ↔ 噜妹 · 双向击掌换班</strong>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/demos/lumei-interaction.gif" width="420" alt="噜妹敲出粉光键帽，揉头时眯眼并晃动脑袋">
+  <img src="https://raw.githubusercontent.com/milestin/lululumei/main/docs/demos/lumei-interaction.gif" width="420" alt="噜妹敲出粉光键帽，揉头时眯眼并晃动脑袋">
   <br><strong>噜妹 · 粉光投影与揉头</strong>
 </p>
 
