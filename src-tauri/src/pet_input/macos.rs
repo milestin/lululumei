@@ -13,7 +13,7 @@ use objc2_core_graphics::{
     CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::PetAction;
 use crate::desktop::Desktop;
@@ -39,6 +39,7 @@ const OBSERVED_EVENTS: [CGEventType; 14] = [
 thread_local! {
     // Setup, synchronous Tauri commands, and the tap all use the main run loop.
     static TAP: RefCell<Option<EventTap>> = const { RefCell::new(None) };
+    static REPORTED_RUNNING: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Serialize)]
@@ -69,6 +70,15 @@ pub fn request_permission() {
 }
 
 pub fn sync(app: &AppHandle, paused: bool) -> InputStatus {
+    let status = sync_tap(app, paused);
+    let running = matches!(status, InputStatus::Running);
+    if REPORTED_RUNNING.replace(running) != running {
+        let _ = app.emit_to("main", "pet-macos-input-running", running);
+    }
+    status
+}
+
+fn sync_tap(app: &AppHandle, paused: bool) -> InputStatus {
     let permission = listen_api(c"CGPreflightListenEventAccess");
     if paused || permission != Some(true) {
         if stop() {
@@ -126,7 +136,7 @@ impl EventTap {
         let port = unsafe {
             CGEventTapCreate(
                 CGEventTapLocation::SessionEventTap,
-                CGEventTapPlacement::TailAppendEventTap,
+                CGEventTapPlacement::HeadInsertEventTap,
                 CGEventTapOptions::ListenOnly,
                 mask,
                 tap_callback,
@@ -237,10 +247,23 @@ impl CallbackState {
                     self.flush_mouse(now);
                 }
             }
-            CGEventType::ScrollWheel
-            | CGEventType::LeftMouseDown
-            | CGEventType::RightMouseDown
-            | CGEventType::OtherMouseDown => {
+            CGEventType::LeftMouseDown | CGEventType::LeftMouseUp
+            | CGEventType::RightMouseDown | CGEventType::RightMouseUp
+            | CGEventType::OtherMouseDown | CGEventType::OtherMouseUp => {
+                let button = match event_type {
+                    CGEventType::LeftMouseDown | CGEventType::LeftMouseUp => 0,
+                    CGEventType::RightMouseDown | CGEventType::RightMouseUp => 2,
+                    _ if CGEvent::integer_value_field(Some(event), CGEventField::MouseEventButtonNumber) == 2 => 1,
+                    _ => {
+                        PetAction::Activity.emit(&self.app);
+                        return;
+                    }
+                };
+                let down = matches!(event_type, CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown);
+                self.flush_mouse(Instant::now());
+                PetAction::MouseButton { button, down }.emit(&self.app);
+            }
+            CGEventType::ScrollWheel => {
                 self.flush_mouse(Instant::now());
             }
             _ => PetAction::Activity.emit(&self.app),
@@ -379,7 +402,24 @@ fn key_code(key: i64) -> Option<&'static str> {
         0x3d => "AltRight",
         0x3e => "ControlRight",
         0x3f => "Fn",
+        0x41 => "Period", // numeric keypad
+        0x43 => "Digit8", // * shares the 8 key on the pet's keyboard
+        0x45 => "Equal", // + shares the = key
+        0x4b => "Slash",
         0x4c => "NumpadEnter",
+        0x4e => "Minus",
+        0x51 => "Equal",
+        0x52 => "Digit0",
+        0x53 => "Digit1",
+        0x54 => "Digit2",
+        0x55 => "Digit3",
+        0x56 => "Digit4",
+        0x57 => "Digit5",
+        0x58 => "Digit6",
+        0x59 => "Digit7",
+        0x5b => "Digit8",
+        0x5c => "Digit9",
+        0x75 => "Backspace", // forward Delete shares the Delete keycap
         0x7b => "ArrowLeft",
         0x7c => "ArrowRight",
         0x7d => "ArrowDown",

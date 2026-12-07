@@ -25,6 +25,10 @@ enum PetAction {
         dx: f64,
         dy: f64,
     },
+    MouseButton {
+        button: u8,
+        down: bool,
+    },
     Activity,
     Reset,
 }

@@ -30,6 +30,7 @@ use windows::{
                 HWND_MESSAGE, MSG, RIM_INPUTSINK, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
                 RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_HWHEEL,
                 RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
+                RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP,
                 RI_MOUSE_WHEEL, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
                 WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_QUIT, WM_TIMER,
             },
@@ -301,6 +302,18 @@ impl InputState {
 
     fn handle_mouse(&mut self, device: usize, mouse: RAWMOUSE) {
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
+        for (button, press, release) in [
+            (0, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP),
+            (1, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP),
+            (2, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP),
+        ] {
+            if flags & press != 0 {
+                self.send(PetAction::MouseButton { button, down: true });
+            }
+            if flags & release != 0 {
+                self.send(PetAction::MouseButton { button, down: false });
+            }
+        }
         let (dx, dy) = self.mouse_movement(device, &mouse);
         self.mouse_delta.0 += dx;
         self.mouse_delta.1 += dy;

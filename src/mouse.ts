@@ -5,6 +5,15 @@ export interface MousePosition {
   y: number;
 }
 
+export type MouseButton = 0 | 1 | 2; // Left, wheel, right (DOM button numbers).
+
+const buttonRegions = [
+  new Path2D('M -20 -31 H 0 V -6.5 Q -10 -6.5 -20 -5 Z'),
+  null,
+  new Path2D('M 0 -31 H 20 V -5 Q 10 -6.5 0 -6.5 Z'),
+];
+const pressedFill = '#ffd348';
+
 export const mouseHome: Readonly<MousePosition> = { x: 86, y: 395 };
 
 const ink = '#58342c';
@@ -15,12 +24,7 @@ const body = new Path2D(`
 `);
 const buttons = new Path2D('M -19 -5 Q 0 -8 19 -5 M 0 -30 V -24 M 0 -12 V -7');
 
-export function mouseGripPoint({ x, y }: MousePosition): MousePosition {
-  // 右爪从画面中间伸向左侧鼠标，落在靠近小熊的一边。
-  return { x: x + 7, y: y + 5 };
-}
-
-export function drawMouse(ctx: CanvasRenderingContext2D, position: MousePosition, pink: boolean, devicesFacePet: boolean): void {
+export function drawMouse(ctx: CanvasRenderingContext2D, position: MousePosition, pink: boolean, devicesFacePet: boolean, pressed?: ReadonlySet<MouseButton>): void {
   ctx.save();
   ctx.translate(position.x, position.y);
   ctx.rotate(devicesFacePet ? Math.PI + keyboardDepthAngle : 0.12);
@@ -38,13 +42,23 @@ export function drawMouse(ctx: CanvasRenderingContext2D, position: MousePosition
   ctx.translate(0, -sideOffset);
   ctx.fillStyle = pink ? '#ffc6d5' : '#cde5e3';
   ctx.fill(body);
+  if (pressed?.size) {
+    ctx.save();
+    ctx.clip(body);
+    ctx.fillStyle = pressedFill;
+    for (const button of pressed) {
+      const region = buttonRegions[button];
+      if (region) ctx.fill(region);
+    }
+    ctx.restore();
+  }
   ctx.stroke(body);
 
   ctx.lineWidth = 1.6;
   ctx.stroke(buttons);
   ctx.beginPath();
   ctx.roundRect(-3, -24, 6, 12, 3);
-  ctx.fillStyle = '#fffdf6';
+  ctx.fillStyle = pressed?.has(1) ? pressedFill : '#fffdf6';
   ctx.fill();
   ctx.stroke();
   ctx.restore();

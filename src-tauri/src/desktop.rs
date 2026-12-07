@@ -2,7 +2,7 @@ use std::{fs, io, path::PathBuf, sync::Mutex, time::Duration};
 
 #[cfg(any(windows, target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use tauri::{
     App, AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow,
     WebviewWindowBuilder,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use tauri::{
     menu::{MenuBuilder, MenuItem},
     tray::TrayIcon,
@@ -139,7 +139,7 @@ pub struct Desktop {
     click_through: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
     settings_focused: AtomicBool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     tray_items: OnceLock<TrayItems>,
 }
 
@@ -352,6 +352,8 @@ pub fn set_settings_focus(app: &AppHandle, focused: bool) {
 }
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let mut config = app
         .config()
         .app
@@ -377,7 +379,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         click_through: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos"))]
         settings_focused: AtomicBool::new(false),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         tray_items: OnceLock::new(),
     });
 
@@ -387,15 +389,18 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     config.always_on_top = initial.always_on_top;
     config.visible = false;
     let builder = WebviewWindowBuilder::from_config(app, &config)?;
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .focused(false)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    #[cfg(any(windows, target_os = "macos"))]
+    let tray = app.tray_by_id("pet-tray").expect("pet tray is configured");
     #[cfg(windows)]
-    let (builder, tray) = {
-        let tray = app
-            .tray_by_id("pet-tray")
-            .expect("Windows tray is configured");
-        // The tray owns the pet window, including while it has keyboard focus.
-        (builder.owner_raw(tray_owner(&tray)?), tray)
-    };
+    // The tray owns the pet window, including while it has keyboard focus.
+    let builder = builder.owner_raw(tray_owner(&tray)?);
     let window = builder.build()?;
+    #[cfg(target_os = "macos")]
+    crate::macos_overlay::configure_overlay(&window);
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
         use windows::Win32::Graphics::Dwm::{
@@ -423,7 +428,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("failed to restore pet position: {error}");
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     setup_tray(app, &tray)?;
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -437,10 +442,13 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         let builder = WebviewWindowBuilder::from_config(app, config)?;
         #[cfg(windows)]
         let builder = builder.owner(&window)?;
-        builder.build()?;
+        let _menu = builder.build()?;
+        #[cfg(target_os = "macos")]
+        crate::macos_overlay::configure_overlay(&_menu);
     }
     #[cfg(target_os = "macos")]
-    crate::dock_menu::install(app.handle(), &window);
+    crate::macos_overlay::show(&window)?;
+    #[cfg(not(target_os = "macos"))]
     window.show()?;
     #[cfg(windows)]
     match crate::pet_input::PetInput::start(app.handle().clone()) {
@@ -450,7 +458,23 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => eprintln!("failed to start Windows background input: {error}"),
     }
     #[cfg(target_os = "macos")]
-    macos::sync(app.handle(), macos_input_paused);
+    {
+        macos::sync(app.handle(), macos_input_paused);
+        let app = app.handle().clone();
+        async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let handle = app.clone();
+                if app.run_on_main_thread(move || {
+                    let desktop = handle.state::<Desktop>();
+                    let paused = desktop.file.lock().unwrap().saved.macos_input_paused;
+                    macos::sync(&handle, paused);
+                }).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     if let Ok(position) = window.outer_position() {
         remember_position(app.handle(), position);
     }
@@ -588,14 +612,14 @@ pub fn flush_settings(app: &AppHandle) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct TrayItems {
     visibility: MenuItem<tauri::Wry>,
     pause: MenuItem<tauri::Wry>,
     click_through: MenuItem<tauri::Wry>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
     let items = TrayItems {
@@ -639,13 +663,16 @@ fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
 #[cfg(any(windows, target_os = "macos"))]
 fn set_visible(window: &WebviewWindow, desktop: &Desktop, visible: bool) -> tauri::Result<()> {
     if visible {
+        #[cfg(target_os = "macos")]
+        crate::macos_overlay::show(window)?;
+        #[cfg(windows)]
         window.show()?;
     } else {
         window.hide()?;
     }
     desktop.visible.store(visible, Ordering::Relaxed);
     let _ = window.emit("pet-input-enabled", desktop.input_enabled());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(items) = desktop.tray_items.get() {
         items.visibility.set_text(if visible {
             "隐藏桌宠"
@@ -707,7 +734,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 let paused = matches!(action, MenuAction::Pause);
                 desktop.paused.store(paused, Ordering::Relaxed);
                 let _ = window.emit("pet-input-enabled", desktop.input_enabled());
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(items) = desktop.tray_items.get() {
                     items.pause.set_text(if paused {
                         "恢复键鼠响应"
@@ -720,7 +747,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 let enabled = matches!(action, MenuAction::EnablePassThrough);
                 window.set_ignore_cursor_events(enabled)?;
                 desktop.click_through.store(enabled, Ordering::Relaxed);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(items) = desktop.tray_items.get() {
                     items.click_through.set_text(if enabled {
                         "关闭鼠标穿透"

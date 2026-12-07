@@ -4,7 +4,7 @@ use tauri::Manager;
 
 mod desktop;
 #[cfg(target_os = "macos")]
-mod dock_menu;
+mod macos_overlay;
 #[cfg(any(windows, target_os = "macos"))]
 mod pet_input;
 

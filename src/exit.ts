@@ -87,7 +87,7 @@ function drawKickedWorkstation(
   ctx: CanvasRenderingContext2D,
   rawFrame: number,
   character: Character,
-  { pressDepths, mouse, devicesFacePet }: Workstation,
+  { pressDepths, mouse, mouseButtons, devicesFacePet }: Workstation,
 ): void {
   let kbDx = 0;
   let kbDy = 0;
@@ -118,7 +118,7 @@ function drawKickedWorkstation(
 
   ctx.save();
   ctx.translate(mouseDx, mouseDy);
-  drawMouse(ctx, mouse, character === '布布', devicesFacePet);
+  drawMouse(ctx, mouse, character === '布布', devicesFacePet, mouseButtons);
   ctx.restore();
 }
 
@@ -134,7 +134,7 @@ export function drawExit(
     const p = easeOutCubic(t / prepMs);
     ctx.save();
     ctx.translate(0, 4 * p);
-    drawBearScene(ctx, null, null, workstation, character, 'left', noRub, null, undefined, 0);
+    drawBearScene(ctx, 0, 0, workstation, character, noRub, null, undefined, 0);
     ctx.restore();
 
     drawWorkstation(ctx, workstation, character);

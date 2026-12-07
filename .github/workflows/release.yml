@@ -1,70 +1,102 @@
-name: Release Windows Installer
+name: Build signed Windows installer
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Optional tag label for artifact naming (e.g. v0.1.0)'
-        type: string
-        default: ''
 
 permissions:
-  contents: write
+  contents: read
+  id-token: write
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      RUSTFLAGS: --remap-path-prefix ${{ github.workspace }}=/build/source
+      CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: off
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Check signing configuration
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+        run: |
+          foreach ($name in @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE')) {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              throw "Missing Windows signing configuration: $name"
+            }
+          }
+
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - run: npm ci
+
+      - name: Build application
+        run: npm run tauri:build -- --no-bundle
+
+      - name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          workspaces: './src-tauri -> target'
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Sign application
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\src-tauri\target\release\yierbubu.exe
 
-      - name: Build Windows NSIS installer
-        run: npm run tauri:build
+      - name: Bundle signed application
+        run: npm exec tauri -- bundle --bundles nsis --no-binary-patching --no-sign
 
-      - name: Collect installer and checksum
+      - name: Sign installer
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\src-tauri\target\release\bundle\nsis
+          files-folder-filter: '*-setup.exe'
+
+      - name: Verify signatures and prepare download
         shell: pwsh
         run: |
-          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
-          if (-not $nsis) {
-            throw "NSIS installer not found under src-tauri/target/release/bundle/nsis/"
+          $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          $appSignature = Get-AuthenticodeSignature 'src-tauri/target/release/yierbubu.exe'
+          $installerSignature = Get-AuthenticodeSignature $installer[0].FullName
+          foreach ($signature in @($appSignature, $installerSignature)) {
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
+              throw "Expected a valid, timestamped Authenticode signature: $($signature.Path)"
+            }
           }
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Copy-Item $nsis.FullName "release-assets/$($nsis.Name)"
-          $hash = (Get-FileHash "release-assets/$($nsis.Name)" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($nsis.Name)" | Set-Content -Encoding ascii "release-assets/SHA256SUMS.txt"
-          Get-ChildItem release-assets
+          if ($appSignature.SignerCertificate.Subject -ne $installerSignature.SignerCertificate.Subject) {
+            throw 'Application and installer publishers do not match'
+          }
 
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $filename = "LuluLumei_${version}_windows-x64-setup.exe"
+          New-Item -ItemType Directory -Path release-assets | Out-Null
+          Copy-Item $installer[0].FullName "release-assets/$filename"
+          $hash = (Get-FileHash "release-assets/$filename" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $filename" | Set-Content -Encoding ascii "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: yierbubu-windows-x64-nsis
+          name: lululumei-signed-windows-x64
           path: release-assets/*
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            release-assets/*-setup.exe
-            release-assets/SHA256SUMS.txt
+          if-no-files-found: error
