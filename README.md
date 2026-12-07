@@ -62,4 +62,4 @@
 
 本项目是 [YIERBUBU](https://github.com/RedIce007/YIERBUBU) 的衍生项目，保留了上游的 MIT 许可和版权声明。
 
-Windows 发行版计划使用 SignPath Foundation 签名，接入正在准备中。[Code signing policy](.github/SIGNING.md)
+Windows 安装包使用 Lulu and Lumei 的自签名证书。Windows 可能提示发布者不受信任。[Windows 代码签名](.github/SIGNING.md)

@@ -5,38 +5,19 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 35
     if: github.ref == 'refs/heads/main'
     env:
-      RUSTFLAGS: --remap-path-prefix ${{ github.workspace }}=/build/source
+      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build/source
       CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: off
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check SignPath configuration
-        shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          SIGNPATH_APP_ARTIFACT_SLUG: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
-          SIGNPATH_INSTALLER_ARTIFACT_SLUG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG }}
-        run: |
-          $settings = @(
-            'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID', 'SIGNPATH_PROJECT_SLUG',
-            'SIGNPATH_SIGNING_POLICY_SLUG', 'SIGNPATH_APP_ARTIFACT_SLUG', 'SIGNPATH_INSTALLER_ARTIFACT_SLUG'
-          )
-          foreach ($name in $settings) {
-            if (-not [Environment]::GetEnvironmentVariable($name)) {
-              throw "Missing SignPath configuration: $name"
-            }
-          }
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -50,86 +31,75 @@ jobs:
       - name: Build application
         run: npm run tauri:build -- --no-bundle
 
-      - name: Upload application for signing
-        id: unsigned-app
-        uses: actions/upload-artifact@v4
-        with:
-          name: unsigned-windows-application
-          path: src-tauri/target/release/yierbubu.exe
-          if-no-files-found: error
-
-      - name: Sign application with SignPath
-        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
-          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
-          wait-for-completion-timeout-in-seconds: '2700'
-          output-artifact-directory: signed-app
-
-      - name: Bundle signed application
+      - name: Sign application and installer
         shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
         run: |
-          $signedApp = Get-Item 'signed-app/yierbubu.exe' -ErrorAction Stop
-          $signature = Get-AuthenticodeSignature $signedApp.FullName
-          if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
-            throw 'Expected a valid, timestamped application signature'
+          if (-not $env:WINDOWS_SIGNING_PFX_BASE64 -or -not $env:WINDOWS_SIGNING_PFX_PASSWORD) {
+            throw 'The Windows signing secrets are missing'
           }
-          Copy-Item $signedApp.FullName 'src-tauri/target/release/yierbubu.exe' -Force
-          npm exec tauri -- bundle --bundles nsis --no-binary-patching --no-sign
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+          $signTool = Get-ChildItem "$sdkBin/*/x64/signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signTool) { throw 'Windows SDK SignTool was not found' }
 
-      - name: Prepare installer for signing
-        shell: pwsh
-        run: |
-          $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
-          if ($installer.Count -ne 1) { throw 'Expected exactly one Windows installer' }
-          New-Item -ItemType Directory -Path unsigned-installer | Out-Null
-          Copy-Item $installer[0].FullName 'unsigned-installer/setup.exe'
+          $expected = 'ED8477D24DDD32E097EC5C393796B2764E3AA8B1BBAD398ABA7ED5FDA9499076'
+          $pfx = Join-Path $env:RUNNER_TEMP 'lululumei-windows.pfx'
+          $publicCert = Join-Path $env:RUNNER_TEMP 'lululumei-windows.cer'
+          $cert = $null
 
-      - name: Upload installer for signing
-        id: unsigned-installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: unsigned-windows-installer
-          path: unsigned-installer/setup.exe
-          if-no-files-found: error
-
-      - name: Sign installer with SignPath
-        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG }}
-          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
-          wait-for-completion-timeout-in-seconds: '2700'
-          output-artifact-directory: signed-installer
-
-      - name: Verify signatures and prepare download
-        shell: pwsh
-        run: |
-          $installer = Get-Item 'signed-installer/setup.exe' -ErrorAction Stop
-          $appSignature = Get-AuthenticodeSignature 'src-tauri/target/release/yierbubu.exe'
-          $installerSignature = Get-AuthenticodeSignature $installer.FullName
-          foreach ($signature in @($appSignature, $installerSignature)) {
-            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
-              throw "Expected a valid, timestamped Authenticode signature: $($signature.Path)"
+          function Sign-ReleaseFile([string]$path) {
+            & $signTool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /sha1 $cert.Thumbprint $path
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed for $path" }
+            & $signTool verify /pa /tw $path
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $path" }
+            $signature = Get-AuthenticodeSignature $path
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or
+                $signature.SignerCertificate.GetCertHashString('SHA256') -ne $expected) {
+              throw "Unexpected signature or timestamp for $path"
             }
           }
-          if ($appSignature.SignerCertificate.Subject -ne $installerSignature.SignerCertificate.Subject) {
-            throw 'Application and installer publishers do not match'
-          }
 
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $filename = "LuluLumei_${version}_windows-x64-setup.exe"
-          New-Item -ItemType Directory -Path release-assets | Out-Null
-          Copy-Item $installer.FullName "release-assets/$filename"
-          $hash = (Get-FileHash "release-assets/$filename" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $filename" | Set-Content -Encoding ascii "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+            $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
+            Remove-Item Env:WINDOWS_SIGNING_PFX_BASE64, Env:WINDOWS_SIGNING_PFX_PASSWORD
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:/CurrentUser/My -Password $password
+            Remove-Item $pfx
+            if ($cert.GetCertHashString('SHA256') -ne $expected) {
+              throw 'The signing certificate does not match the pinned fingerprint'
+            }
+            Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
+            Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:/CurrentUser/Root | Out-Null
+
+            $app = (Get-Item 'src-tauri/target/release/yierbubu.exe').FullName
+            Sign-ReleaseFile $app
+            npm exec tauri -- bundle --bundles nsis --no-binary-patching --no-sign
+            if ($LASTEXITCODE -ne 0) { throw 'Windows installer bundling failed' }
+
+            $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
+            if ($installer.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+            Sign-ReleaseFile $installer[0].FullName
+
+            $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            $filename = "LuluLumei_${version}_windows-x64-setup.exe"
+            New-Item -ItemType Directory -Path release-assets | Out-Null
+            Copy-Item $installer[0].FullName "release-assets/$filename"
+            Copy-Item $publicCert 'release-assets/LuluLumei_windows-signing.cer'
+            Get-ChildItem release-assets -File | ForEach-Object {
+              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            } | Set-Content -Encoding ascii "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"
+          } finally {
+            Remove-Item $pfx, $publicCert -ErrorAction SilentlyContinue
+            if ($cert) {
+              Remove-Item "Cert:/CurrentUser/Root/$($cert.Thumbprint)" -ErrorAction SilentlyContinue
+              Remove-Item "Cert:/CurrentUser/My/$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+            }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
