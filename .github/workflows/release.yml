@@ -32,6 +32,7 @@ jobs:
         run: npm run tauri:build -- --no-bundle
 
       - name: Sign application and installer
+        timeout-minutes: 8
         shell: pwsh
         env:
           WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
@@ -52,13 +53,14 @@ jobs:
           $cert = $null
 
           function Sign-ReleaseFile([string]$path) {
+            Write-Host "Signing $path"
             & $signTool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /sha1 $cert.Thumbprint $path
             if ($LASTEXITCODE -ne 0) { throw "Signing failed for $path" }
             & $signTool verify /pa /tw $path
             if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $path" }
             $signature = Get-AuthenticodeSignature $path
             if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or
-                $signature.SignerCertificate.GetCertHashString('SHA256') -ne $expected) {
+                $signature.SignerCertificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256) -ne $expected) {
               throw "Unexpected signature or timestamp for $path"
             }
           }
@@ -67,13 +69,16 @@ jobs:
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
             $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
             Remove-Item Env:WINDOWS_SIGNING_PFX_BASE64, Env:WINDOWS_SIGNING_PFX_PASSWORD
+            Write-Host 'Importing the signing key'
             $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:/CurrentUser/My -Password $password
             Remove-Item $pfx
-            if ($cert.GetCertHashString('SHA256') -ne $expected) {
+            if ($cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256) -ne $expected) {
               throw 'The signing certificate does not match the pinned fingerprint'
             }
             Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
-            Import-Certificate -FilePath $publicCert -CertStoreLocation Cert:/CurrentUser/Root | Out-Null
+            Write-Host 'Trusting the signing certificate on this runner for verification'
+            certutil -f -addstore Root $publicCert | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not trust the signing certificate on the runner' }
 
             $app = (Get-Item 'src-tauri/target/release/yierbubu.exe').FullName
             Sign-ReleaseFile $app
@@ -96,7 +101,7 @@ jobs:
           } finally {
             Remove-Item $pfx, $publicCert -ErrorAction SilentlyContinue
             if ($cert) {
-              Remove-Item "Cert:/CurrentUser/Root/$($cert.Thumbprint)" -ErrorAction SilentlyContinue
+              Remove-Item "Cert:/LocalMachine/Root/$($cert.Thumbprint)" -ErrorAction SilentlyContinue
               Remove-Item "Cert:/CurrentUser/My/$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
             }
           }
