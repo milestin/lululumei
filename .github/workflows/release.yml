@@ -94,10 +94,14 @@ jobs:
             New-Item -ItemType Directory -Path release-assets | Out-Null
             Copy-Item $installer[0].FullName "release-assets/$filename"
             Copy-Item $publicCert 'release-assets/LuluLumei_windows-signing.cer'
-            Get-ChildItem release-assets -File | ForEach-Object {
+            $checksums = Get-ChildItem release-assets -File | ForEach-Object {
               $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
               "$hash  $($_.Name)"
-            } | Set-Content -Encoding ascii "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"
+            }
+            [IO.File]::WriteAllText(
+              (Join-Path (Get-Location).Path "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"),
+              ($checksums -join "`n") + "`n", [Text.Encoding]::ASCII
+            )
           } finally {
             Remove-Item $pfx, $publicCert -ErrorAction SilentlyContinue
             if ($cert) {
