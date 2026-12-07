@@ -57,3 +57,9 @@
 如果希望在 macOS 的其他应用中打字时桌宠也跟着敲键，在「系统设置 → 隐私与安全性 → 输入监控」中允许桌宠。
 
 [GitHub Releases](https://github.com/MilesTin/lululumei/releases/latest) · [MIT 许可证](./LICENSE)
+
+## 项目来源与签名
+
+本项目是 [YIERBUBU](https://github.com/RedIce007/YIERBUBU) 的衍生项目，保留了上游的 MIT 许可和版权声明。
+
+Windows 发行版计划使用 SignPath Foundation 签名，接入正在准备中。[Code signing policy](.github/SIGNING.md)

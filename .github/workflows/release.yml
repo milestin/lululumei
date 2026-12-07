@@ -5,11 +5,12 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+  actions: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 120
     if: github.ref == 'refs/heads/main'
     env:
       RUSTFLAGS: --remap-path-prefix ${{ github.workspace }}=/build/source
@@ -17,19 +18,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check signing configuration
+      - name: Check SignPath configuration
         shell: pwsh
         env:
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
-          SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
-          SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_APP_ARTIFACT_SLUG: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
+          SIGNPATH_INSTALLER_ARTIFACT_SLUG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG }}
         run: |
-          foreach ($name in @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE')) {
+          $settings = @(
+            'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID', 'SIGNPATH_PROJECT_SLUG',
+            'SIGNPATH_SIGNING_POLICY_SLUG', 'SIGNPATH_APP_ARTIFACT_SLUG', 'SIGNPATH_INSTALLER_ARTIFACT_SLUG'
+          )
+          foreach ($name in $settings) {
             if (-not [Environment]::GetEnvironmentVariable($name)) {
-              throw "Missing Windows signing configuration: $name"
+              throw "Missing SignPath configuration: $name"
             }
           }
 
@@ -45,40 +50,71 @@ jobs:
       - name: Build application
         run: npm run tauri:build -- --no-bundle
 
-      - name: Sign in to Azure
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - name: Upload application for signing
+        id: unsigned-app
+        uses: actions/upload-artifact@v4
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          name: unsigned-windows-application
+          path: src-tauri/target/release/yierbubu.exe
+          if-no-files-found: error
 
-      - name: Sign application
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      - name: Sign application with SignPath
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
-          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\src-tauri\target\release\yierbubu.exe
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: '2700'
+          output-artifact-directory: signed-app
 
       - name: Bundle signed application
-        run: npm exec tauri -- bundle --bundles nsis --no-binary-patching --no-sign
+        shell: pwsh
+        run: |
+          $signedApp = Get-Item 'signed-app/yierbubu.exe' -ErrorAction Stop
+          $signature = Get-AuthenticodeSignature $signedApp.FullName
+          if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
+            throw 'Expected a valid, timestamped application signature'
+          }
+          Copy-Item $signedApp.FullName 'src-tauri/target/release/yierbubu.exe' -Force
+          npm exec tauri -- bundle --bundles nsis --no-binary-patching --no-sign
 
-      - name: Sign installer
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
-          files-folder: ${{ github.workspace }}\src-tauri\target\release\bundle\nsis
-          files-folder-filter: '*-setup.exe'
-
-      - name: Verify signatures and prepare download
+      - name: Prepare installer for signing
         shell: pwsh
         run: |
           $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
           if ($installer.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          New-Item -ItemType Directory -Path unsigned-installer | Out-Null
+          Copy-Item $installer[0].FullName 'unsigned-installer/setup.exe'
+
+      - name: Upload installer for signing
+        id: unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer
+          path: unsigned-installer/setup.exe
+          if-no-files-found: error
+
+      - name: Sign installer with SignPath
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: '2700'
+          output-artifact-directory: signed-installer
+
+      - name: Verify signatures and prepare download
+        shell: pwsh
+        run: |
+          $installer = Get-Item 'signed-installer/setup.exe' -ErrorAction Stop
           $appSignature = Get-AuthenticodeSignature 'src-tauri/target/release/yierbubu.exe'
-          $installerSignature = Get-AuthenticodeSignature $installer[0].FullName
+          $installerSignature = Get-AuthenticodeSignature $installer.FullName
           foreach ($signature in @($appSignature, $installerSignature)) {
             if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
               throw "Expected a valid, timestamped Authenticode signature: $($signature.Path)"
@@ -91,7 +127,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $filename = "LuluLumei_${version}_windows-x64-setup.exe"
           New-Item -ItemType Directory -Path release-assets | Out-Null
-          Copy-Item $installer[0].FullName "release-assets/$filename"
+          Copy-Item $installer.FullName "release-assets/$filename"
           $hash = (Get-FileHash "release-assets/$filename" -Algorithm SHA256).Hash.ToLower()
           "$hash  $filename" | Set-Content -Encoding ascii "release-assets/LuluLumei_${version}_windows_SHA256SUMS.txt"
 
